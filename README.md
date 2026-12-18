@@ -147,14 +147,7 @@ The app is intended for local development and localhost-only use unless you expl
 
 ## Optional AI Configuration
 
-If you want AI-powered bullet generation, define the following before starting the backend:
-
-```bash
-export ANTHROPIC_API_KEY="your_api_key_here"
-export ANTHROPIC_MODEL="claude-3-7-sonnet-latest"
-```
-
-If no API key is configured, the backend logs the state and automatically falls back to its built-in heuristic generation logic.
+AI generation is delegated to the isolated Model Gateway in services/model_gateway/. Configure MODEL_GATEWAY_URL and MODEL_GATEWAY_TOKEN only in the Data Service environment. Configure ANTHROPIC_API_KEY, ANTHROPIC_MODEL, and MODEL_GATEWAY_AUTH_TOKEN only in the Model Gateway environment (see services/model_gateway/.env.example). Never put provider credentials in the root .env or Data Service container. If the gateway is unavailable or not configured, the backend uses its built-in heuristic fallback.
 
 ## Testing
 
