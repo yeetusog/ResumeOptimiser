@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
 import re
@@ -21,15 +20,6 @@ from .sanitizer import escape_latex_chars
 
 load_dotenv()
 logger = logging.getLogger("resume_optimizer.main")
-SYSTEM_PROMPT = """You are an elite executive resume writer. Return ONLY a valid JSON object matching this structural contract:
-{
-  "bullet_points": [
-    "Architected scalable microservices using Python FastAPI, reducing latency by 35%",
-    "Streamlined CI/CD pipelines cut deployment cycles down to 10 minutes"
-  ]
-}
-Do not include markdown code block syntax, commentary, or LaTeX commands inside the response."""
-
 
 def _cors_origins() -> list[str]:
     raw = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173")
@@ -114,55 +104,32 @@ def compile_resume(payload: CompileRequest) -> Response:
 
 
 async def _generate_bullets(payload: OptimizeRequest, ats: dict[str, Any]) -> tuple[str, list[str]]:
-    api_key = os.getenv("ANTHROPIC_API_KEY")
-    if api_key:
+    gateway_url = os.getenv("MODEL_GATEWAY_URL", "").strip().rstrip("/")
+    gateway_token = os.getenv("MODEL_GATEWAY_TOKEN", "")
+    if gateway_url and gateway_token:
         try:
-            return "anthropic", await _generate_with_anthropic(payload, ats, api_key)
-        except httpx.HTTPError as exc:
-            logger.warning("Anthropic generation failed; using heuristic fallback", extra={"kind": "anthropic_http_error", "detail": str(type(exc).__name__)})
-        except ValueError as exc:
-            logger.warning("Anthropic response schema was invalid; using heuristic fallback", extra={"kind": "anthropic_schema_error", "detail": str(exc)})
-        except Exception as exc:
-            logger.exception("Unexpected Anthropic generation failure; using heuristic fallback")
+            return "model_gateway", await _generate_with_model_gateway(payload, ats, gateway_url, gateway_token)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("Model Gateway request failed; using heuristic fallback", extra={"kind": "model_gateway_error", "error_type": type(exc).__name__})
     else:
-        logger.info("No ANTHROPIC_API_KEY configured; using heuristic bullet generation")
+        logger.info("Model Gateway is not configured; using heuristic bullet generation")
     return "heuristic", _generate_heuristic_bullets(payload, ats)
 
-
-async def _generate_with_anthropic(payload: OptimizeRequest, ats: dict[str, Any], api_key: str) -> list[str]:
-    user_prompt = {
+async def _generate_with_model_gateway(payload: OptimizeRequest, ats: dict[str, Any], gateway_url: str, gateway_token: str) -> list[str]:
+    request_body = {
         "resume_text": payload.resume_text[:12000],
         "job_description": payload.jd_text[:12000],
-        "user_proficiencies": payload.user_proficiencies,
-        "matched_keywords": ats["matched_keywords"],
-        "missing_keywords": ats["missing_keywords"],
+        "user_proficiencies": payload.user_proficiencies[:50],
+        "matched_keywords": ats["matched_keywords"][:100],
+        "missing_keywords": ats["missing_keywords"][:100],
     }
-    model_name = os.getenv("ANTHROPIC_MODEL", "claude-3-7-sonnet-latest")
-    async with httpx.AsyncClient(timeout=40) as client:
-        response = await client.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": api_key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            json={
-                "model": model_name,
-                "max_tokens": 800,
-                "temperature": 0.2,
-                "system": SYSTEM_PROMPT,
-                "messages": [{"role": "user", "content": json.dumps(user_prompt)}],
-            },
-        )
+    async with httpx.AsyncClient(timeout=45.0) as client:
+        response = await client.post(f"{gateway_url}/v1/generate-bullets", headers={"Authorization": f"Bearer {gateway_token}"}, json=request_body)
         response.raise_for_status()
-    content = response.json()["content"][0]["text"]
-    parsed = json.loads(content)
-    bullets = parsed.get("bullet_points")
-    if not isinstance(bullets, list) or not all(isinstance(item, str) for item in bullets):
-        raise ValueError("LLM response did not match the required schema")
-    return [_strip_latex(item) for item in bullets if item.strip()]
-
-
+    bullets = response.json().get("bullet_points")
+    if not isinstance(bullets, list) or not bullets or not all(isinstance(item, str) for item in bullets):
+        raise ValueError("Model Gateway response did not match the bullet_points schema")
+    return [_strip_latex(item) for item in bullets if item.strip()][:8]
 def _generate_heuristic_bullets(payload: OptimizeRequest, ats: dict[str, Any]) -> list[str]:
     keywords = (ats.get("matched_keywords") or [])[:6] + (ats.get("missing_keywords") or [])[:4]
     proficiencies = [item for item in payload.user_proficiencies if item.strip()]
